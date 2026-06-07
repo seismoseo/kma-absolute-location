@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kma_absolute_location"
+version = "0.1.0"
+description = "Absolute relocation of KMA-catalogue events with HYPOINVERSE and HypoSVI (GPU), layered on PocketQuake."
+requires-python = ">=3.10"
+# Runtime scientific deps (obspy, seisbench, torch, pyproj, scipy, nbformat, ...) come from the
+# PocketQuake `pq-gpu` conda env this project runs in; not pinned here. The project itself depends
+# only on an importable PocketQuake checkout (resolved at runtime via POCKETQUAKE_DIR).
+
+[tool.setuptools]
+packages = ["kma_absolute_location"]
