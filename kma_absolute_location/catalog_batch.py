@@ -46,7 +46,8 @@ RESULT_COLS = [
     "svi_lat", "svi_lon", "svi_dep", "svi_erh", "svi_erz", "svi_rms", "svi_gap", "svi_num", "svi_qual",
     "dH_hinv_kma_km", "dZ_hinv_kma_km", "dH_hinv_svi_km", "dZ_hinv_svi_km",
 ]
-_TERMINAL = {"located", "hinv_only", "svi_only", "no_location", "no_picks", "download_empty", "error"}
+_TERMINAL = {"located", "hinv_only", "svi_only", "no_location", "no_picks", "download_empty",
+             "no_stations", "stage1_error", "error"}
 
 # The KMA catalogue omits depth for some events (genuinely very shallow, or a depth KMA judged too
 # unreliable to publish). Per the agreed convention these get a 10 km fixed trial depth. NOTE this
@@ -254,13 +255,35 @@ def run(catalog, start, end, velmodel="kim1983", batch_root=None, radius_km=100.
         try:
             cfg = event_cfg(batch_root, station_table_dir, ev, velmodel=velmodel,
                             radius_km=radius_km, box_deg=box_deg)
-            n_h = stage1_hinv(cfg, velmodel)
+            try:
+                stage1_hinv(cfg, velmodel)              # STP download + gather + pick + HYPOINVERSE
+            except Exception as exc:                    # noqa: BLE001
+                # download / picking / HYPOINVERSE failed. The common benign case is an event with
+                # no stations within radius (North Korea / far offshore) — record it as such, not
+                # as a hard error, so it isn't confused with a real failure.
+                msg = str(exc)
+                status = ("no_stations" if "no stations within" in msg or "0 waveforms gathered" in msg
+                          else "stage1_error")
+                if status == "stage1_error":
+                    traceback.print_exc()
+                row = {c: "" for c in RESULT_COLS}
+                row.update(event_id=eid, status=status, kma_lat=ev["lat"], kma_lon=ev["lon"],
+                           kma_dep=ev["depth"], kma_mag=ev["mag"])
+                n_err += 1
+                _append_row(results_csv, row)
+                print(f"  [{eid}] status={status}  (ok={n_ok} skip={n_skip} err={n_err})", flush=True)
+                continue
+            # HypoSVI failure must NOT discard the HYPOINVERSE result: catch it and still
+            # aggregate (aggregate_row degrades to hinv_only when the SVI .sum is absent).
             if loc is None:
                 loc = hyposvi_backend.make_locator(config.tune(cfg, loc_backend="hyposvi"))
-            stage2_svi(loc, cfg, velmodel, box_deg=box_deg)
+            try:
+                stage2_svi(loc, cfg, velmodel, box_deg=box_deg)
+            except Exception:                           # noqa: BLE001
+                traceback.print_exc()
             row = aggregate_row(cfg, ev, velmodel)
             n_ok += 1
-        except Exception as exc:                                # noqa: BLE001
+        except Exception:                               # noqa: BLE001 — unexpected (event_cfg etc.)
             traceback.print_exc()
             row = {c: "" for c in RESULT_COLS}
             row.update(event_id=eid, status="error", kma_lat=ev["lat"], kma_lon=ev["lon"],

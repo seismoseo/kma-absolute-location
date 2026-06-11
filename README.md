@@ -16,6 +16,8 @@ picking, HYPOINVERSE, HypoSVI). It does not vendor them — set `POCKETQUAKE_DIR
 |---|---|---|
 | **A — methods test** | `./locate_compare.sh CATALOG SLUG` | one cluster: STP→PhaseNet+→HYPOINVERSE+HypoSVI on the same picks; builds `notebooks/04_loc_compare_<slug>.ipynb` (3-way comparison with 95% covariance ellipses) |
 | **B — full catalogue** | `./locate_catalog.sh CATALOG --start 2010-01-01 --end 2024-12-31` | every event: per-event STP→pick→locate; one row per event in `runs/kma_batch/results.csv` |
+| **Summary** (after B) | `./summarize_catalog.sh` | builds `notebooks/05_kma_catalog_summary.ipynb` — 5 figures (depth maps for all / well-determined events, depth histograms, yearly counts, exact-size oriented 95% error ellipses) from the results + on-disk covariance |
+| **Depth structure** (after B) | `./depth_structure.sh` | builds `notebooks/06_depth_structure.ipynb` — depth-binned event maps (6 bins × KMA/HINV/SVI) and ±0.25° depth cross-sections along 0.5° lat/lon lines with 95% depth error bars |
 
 ## Setup
 

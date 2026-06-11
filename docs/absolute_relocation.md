@@ -57,6 +57,10 @@ The slug must not collide with an existing cluster. Steps (each independently in
 - §2 — per-event location differences (m): HINV–SVI, HINV–KMA, SVI–KMA.
 - §3 — uncertainty table (95% horizontal semi-major + depth, RMS/GAP/NUM).
 
+The Phase-B summary notebook (`05_kma_catalog_summary.ipynb`) additionally shows **95%
+location-uncertainty histograms** (§6) — horizontal semi-major and depth half-width — for
+HYPOINVERSE vs HypoSVI, from the harvested covariance (`covariance_summary.csv`, now incl. `cov_zz`).
+
 **Uncertainty conventions (so the two locators are comparable):**
 - HYPOINVERSE `.sum` **ERH/ERZ are 1-sigma** (~68% per coordinate). The notebook uses the full
   **`.prt` covariance** and draws the **95% joint** ellipse (axes = `sqrt(chi2.ppf(0.95,2)) =
@@ -115,12 +119,59 @@ event, so the run is resumable and can be **chunked across processes** over disj
 ```
 Re-run a specific event with `--events <UTC_id>`.
 
+## Summary notebook (after Phase B)
+
+```
+./summarize_catalog.sh
+```
+Builds and headlessly executes `notebooks/05_kma_catalog_summary.ipynb` — the results capstone,
+comparing KMA / HYPOINVERSE / HypoSVI over the completed run. Five figures:
+
+1. **PyGMT** 3-panel peninsula map (KMA | HYPOINVERSE | HypoSVI), epicentres coloured by depth — **all located**.
+2. The same, restricted to the **well-determined** subset (`results_good.csv`).
+3. **Focal-depth histograms** (matplotlib) by method.
+4. **Yearly** counts of located events (matplotlib), with the KMA-catalogue total for context.
+5. **PyGMT** 3-panel map with **exact-size oriented 95% error ellipses** per method.
+
+Conventions: spatial maps use PyGMT, statistics use matplotlib (Helvetica, sentence-case).
+
+- **KMA depth**: events whose KMA depth was originally blank (seeded at 10 km during the run) are
+  **excluded** from KMA depth statistics/colouring; the count is reported. HYPOINVERSE/HypoSVI depths
+  are re-determined and kept in full.
+- **Error ellipses (fig 5)**: covariance is **harvested from disk** — each located event's existing
+  `Ev<id>.prt` (HYPOINVERSE formal) and `Ev<id>.svicov.csv` (HypoSVI posterior) — cached once to
+  `runs/kma_batch/covariance_summary.csv`. **Nothing is re-located** (no HypoSVI/STP/GPU). Ellipses are
+  drawn at **exact true km scale** (no zoom/exaggeration), so well-constrained events are sub-pixel
+  by design and only genuinely uncertain ones are visibly large.
+
+## Depth-structure notebook (after Phase B)
+
+```
+./depth_structure.sh
+```
+Builds and executes `notebooks/06_depth_structure.ipynb` — the depth structure of the re-determined
+seismicity, comparing KMA / HYPOINVERSE / HypoSVI, each for all-located and well-determined events:
+
+- **Depth-binned event maps** (PyGMT) — a grid of 6 depth bins (`<5 … 25–30 km`) × 3 methods.
+  KMA originally-blank (10-km-seeded) depths are excluded. (Result: KMA places ~no events <5 km,
+  whereas HYPOINVERSE/HypoSVI recover ~1,100–1,400 shallow events.)
+- **Depth cross-sections** (matplotlib) — overlapping ±0.25° swaths along every 0.5° latitude and
+  longitude line (membership by the HYPOINVERSE epicentre), each method overlaid with **95% depth
+  error bars**.
+
+Depth-95 half-widths: HYPOINVERSE `1.96·erz`; HypoSVI `1.96·√(cov_zz)` harvested from the
+`.svicov.csv` sidecars (cache `runs/kma_batch/svi_depth_sigma.csv`) — **not** `svi_erz`, which is a
+differently-scaled KDE half-width (≈1.64σ); KMA has no uncertainty. Sparse sections (< 15 events)
+are skipped and logged.
+
 ## Files
 
 - `kma_absolute_location/locate_compare.py` / `locate_compare.sh` — Phase A driver + wrapper.
 - `kma_absolute_location/build_loc_compare_nb.py` — 3-way comparison notebook builder.
 - `kma_absolute_location/hyp_prt.py` — HYPOINVERSE `.prt` covariance parser + 95% ellipse helper.
 - `kma_absolute_location/catalog_batch.py` / `locate_catalog.sh` — Phase B per-event batch driver + wrapper.
+- `kma_absolute_location/build_summary_nb.py` / `summarize_catalog.sh` — summary-notebook builder + wrapper.
+- `kma_absolute_location/build_depth_sections_nb.py` / `depth_structure.sh` — depth-structure builder + wrapper.
 - `$POCKETQUAKE_DIR/external/korea-cluster-relocation/pipeline/core/hyposvi_backend.py` —
   `make_locator` / `locate_batch` (load EikoNet once, per-event SVGD box) + posterior-covariance
   export. (Lives upstream in korea-cluster-relocation; committed there, not in this project.)
