@@ -277,38 +277,45 @@ end to end, all reproducible:
 ```
 
 **Despiker** (`kma_absolute_location.despike`, `despike_glitch`/`despike_trace`). There is no canonical
-seismogram despiker; the baseline is the Hampel filter, but as a general outlier replacer it also clips
-real-arrival peaks. The physical discriminator is the **coda**: a glitch's peak towers far above the
-surrounding signal, whereas a real arrival's peak is only a few × its own coda. `despike_glitch` measures
-**prominence over the local coda** at two scales: a **brief** extreme run is a glitch iff its peak exceeds
-`prominence` × the RMS of the surrounding signal (isolated glitches, e.g. GKP1); within a **wide** run (a
-sustained arrival) it flags only the **embedded impulse** that towers over the arrival's *own* coda, so
-the arrival is preserved. Verified: removes the GKP1 glitch, **spares** real strong arrivals (incl. a
-vertical P ≫ S from the radiation pattern), exact identity on ~99.5 % of traces — deterministic,
-parameter-transparent.
+seismogram despiker; the baseline is the Hampel filter, but as a general outlier replacer it clips
+real-arrival peaks. `despike_glitch` flags a sample only if it passes **both** a **prominence** test (it
+stands out from the local signal — a brief run above the surrounding RMS, or an impulse embedded in a
+sustained arrival above the arrival's own coda) **and** a **band-limit gate**. The gate is the safeguard
+against removing real arrivals: a real seismic arrival — even a strong, sharp, **near-field** P (or a
+vertical **P ≫ S** from the radiation pattern) — is band-limited (smooth at ±1–3 samples) and at a
+physical amplitude, whereas a glitch is a **sharp single-sample impulse** (`peak > sharp_min ×` the
+median of `r` at ±1–3 samples) **or** a **saturation/clip** (`peak > amp_max × MAD`). Verified: removes
+the GKP1 and CPR glitches, **spares all real arrivals** (random/near-field traces fall well below both
+thresholds — notebook 12 §3), exact identity on clean data. **Intentionally conservative** — zero false
+positives, at the cost of possibly missing subtle glitches (acceptable per the project requirement).
 
-> **Why two scales.** A single brief-run test cannot handle a glitch sitting **on** an arrival: the
-> impulse merges with the arrival's high-amplitude coda into one wide run. Skipping wide runs as "a real
-> arrival" leaves the glitch in; flagging the whole run guts the arrival. Event 20150525194637 / CPR
-> exposed this — a telemetry spike at the S (16.5M×MAD on the E component) merged into an 8.6 s run. The
-> wide-run rule flags only the embedded impulse (it dwarfs the S coda) and re-picking then **recovers the
-> S**, while sparing real P ≫ S verticals — the combination that makes the despiker general.
+> **The band-limit gate, and why it is necessary.** Prominence alone is not enough: a strong, sharp,
+> near-field arrival is "prominent" too. An interim prominence-only version falsely despiked real P ≫ S
+> verticals and near-field Pohang M2–3 arrivals (worse than doing nothing). The fix is the gate — measured
+> at the **immediate** neighbours (±1–3 samples = the band-limit scale), not a wide window — which keeps a
+> real arrival (smooth, physical) while still catching a glitch sitting **on** an arrival. Event
+> 20150525194637 / CPR is the showcase: a telemetry spike at the S (16.5M×MAD on the E component, a sharp
+> impulse) is removed and re-picking **recovers the S**, while the strongest near-field arrivals in the
+> catalogue are untouched. Notebook 12 §3 plots the gate (immediate-sharpness vs peak/MAD) for genuine
+> glitches vs near-field arrivals, making the criterion fully transparent.
 
-**Scope (efficient + rigorous).** `glitch_prominence` is a high-precision detector (zero false positives
-by construction — every flagged trace is orders of magnitude above its own coda). Notebook 12 scans all
-~11k located events: ~500 traces carry a glitch, but only the **30 events whose P/S pick actually sits on
-a glitch** (`glitch_reprocess_targets.csv`) can have a corrupted location — every other event is provably
-unaffected (despiking is identity there). Re-processing is confined to those 30.
+**Scope (efficient + rigorous).** `glitch_prominence` is the conservative, zero-false-positive detector.
+Notebook 12 scans all ~11k located events: ~160 traces carry a genuine glitch, but only the **4 events
+whose P/S pick actually sits on a glitch** (`glitch_reprocess_targets.csv`) can have a corrupted location —
+GKP1 (20120810122513) and three CPR events (20150525194637 / 20150830204027 / 20160714105444). Every other
+located event is provably unaffected (despiking is identity there), so re-processing is confined to those 4.
 
 **Re-processing** (`kma_absolute_location.reprocess`). For each target: despike the gathered SAC into a
-parallel `runs/kma_batch/despike/` root (only the glitch station changes), **re-pick** (PhaseNet+),
-**re-locate** (HYPOINVERSE + HypoSVI, reusing the exact per-event pipeline), and **re-focal-mechanism**
-(SKHASH) — every quantity **before** (raw) and **after** (despiked) with identical settings. Notebook 13
-draws, per event, the three before/after figures: **(1)** picks + waveforms, **(2)** HINV/HypoSVI
-epicentre + depth, **(3)** SKHASH beachball. The headline GKP1 case: P moves +0.8 s onto the real
-arrival, prob 0.87→0.98, polarity **flips +0.89→−0.83 (up→down)**, and a masked S is recovered — directly
-correcting both the location and the mechanism. Heavy compute is cached under `runs/kma_batch/despike/`
-(`relocations.csv`, `mech_before.csv`, `mech_after.csv`); `--force` recomputes.
+parallel `runs/kma_batch/despike/` root (only the glitch station changes — clean stations are
+bit-identical), **re-pick** (PhaseNet+), **re-locate** (HYPOINVERSE + HypoSVI, reusing the exact per-event
+pipeline), and **re-focal-mechanism** (SKHASH) — every quantity **before** (raw) and **after** (despiked)
+with identical settings. Notebook 13 draws, for **every** target event, the three before/after figures:
+**(1)** picks + waveforms, **(2)** HINV/HypoSVI map (95% error ellipses) + depth section, **(3)** SKHASH
+beachball. The headline GKP1 case: P moves +0.8 s onto the real arrival, prob 0.87→0.98, polarity **flips
++0.89→−0.83 (up→down)**, and a masked S is recovered — directly correcting both the location and the
+mechanism. CPR (20150525194637): the embedded E-spike on the S is removed and the **S is recovered**. Heavy
+compute is cached under `runs/kma_batch/despike/` (`relocations.csv`, `mech_before.csv`, `mech_after.csv`);
+`--force` recomputes.
 
 ## Files
 

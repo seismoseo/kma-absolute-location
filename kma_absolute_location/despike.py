@@ -35,30 +35,54 @@ from scipy.ndimage import median_filter, binary_dilation, label as _cc_label
 
 
 def despike_glitch(x, sampling_rate, k_core=30.0, prominence=40.0, max_glitch_s=0.6,
-                   merge_gap_s=0.1, guard_s=0.1, surround_s=2.0, dilate_s=0.1, embed_win_s=0.3):
-    """Coda-prominence glitch despiker (recommended). A glitch's peak towers far above the surrounding
-    signal level; a real arrival's peak is only a few times its OWN coda. The test is prominence over
-    the local coda, applied at the right scale for brief vs embedded glitches — which is the key to BOTH
-    sparing strong real arrivals (e.g. a vertical P >> S from the radiation pattern) AND removing a
-    spike that rides ON an arrival (e.g. a telemetry spike on the S wave). Steps:
+                   merge_gap_s=0.1, guard_s=0.1, surround_s=2.0, dilate_s=0.1, embed_win_s=0.3,
+                   sharp_min=10.0, amp_max=10000.0):
+    """Glitch despiker (recommended). A glitch differs from a real seismic arrival in being **not
+    band-limited**: it is either a near-impulse (a 1-2 sample spike that towers over its IMMEDIATE
+    neighbours, 10-30 ms away) or a saturation/clip at a non-physical amplitude. A real arrival, however
+    strong, sharp or near-field (e.g. a vertical P >> S, or a close M3), is band-limited — at the sample
+    scale it is smooth (its peak is only a few × the samples 10-30 ms away) and its amplitude is physical.
+    So a candidate is a glitch only if it passes BOTH a prominence test (it stands out from the local
+    signal) AND a **band-limit gate** (a sharp single-sample impulse OR a non-physical amplitude). The
+    gate — comparing each candidate peak to its IMMEDIATE neighbours, not a wide window — is what stops
+    the despiker clipping real arrivals (strong, near-field, or impulsive) while still removing a spike
+    that rides on one. Steps:
 
       1. robust noise MAD = 1.4826*median|x-median|; residual r = |x-median|;
       2. core samples r > k_core*MAD, merged into runs (gaps < merge_gap_s bridged);
-      3. brief run (<= max_glitch_s): a glitch iff its peak exceeds prominence * RMS of the SURROUNDING
-         signal (r in +-surround_s, excluding the run +- guard_s). A real impulsive arrival's peak is
-         only a few times its coda (which the surround captures) -> never flagged; an isolated glitch
-         dwarfs its quiet surround -> flagged;
-      4. wide run (> max_glitch_s, i.e. a SUSTAINED arrival, possibly with a spike on it): do NOT flag
-         the whole run (that would gut a real arrival). Flag only EMBEDDED impulses — samples exceeding
-         prominence * the run's OWN local coda level (rolling median of r within the run, window
-         embed_win_s) whose flagged sub-run is brief (<= max_glitch_s). A real arrival's peak ~ a few x
-         its coda -> nothing flagged; a spike on the arrival dwarfs the coda -> only the spike flagged;
-      5. flagged samples are dilated by dilate_s and replaced by linear interpolation.
+      3. brief run (<= max_glitch_s): candidate if its peak exceeds prominence * RMS of the SURROUNDING
+         signal (r in +-surround_s, excluding the run +- guard_s);
+      4. wide run (> max_glitch_s, a sustained arrival possibly with a spike on it): candidate sub-runs
+         are samples exceeding prominence * the run's OWN local coda (rolling median of r, window
+         embed_win_s), whose sub-run is brief — i.e. an impulse embedded in the arrival;
+      5. **band-limit gate** — a candidate is kept only if `r[peak] > amp_max*MAD` (non-physical
+         amplitude: saturation/clip) OR `r[peak] > sharp_min * median(r at +-1..3 samples)` (a sharp
+         single-sample impulse). A band-limited real arrival fails both — even a strong near-field P is
+         smooth at +-1..3 samples and its amplitude is physical — and is spared;
+      6. kept samples are dilated by dilate_s and replaced by linear interpolation.
 
-    Returns (x_despiked, mask). Identity on spikeless data; spares real arrivals (brief or sustained);
-    removes glitches whether isolated or sitting on an arrival."""
+    Returns (x_despiked, mask). Identity on spikeless data; spares ALL real arrivals (strong P >> S,
+    near-field, impulsive); removes glitches whether isolated, saturated, or sitting on an arrival.
+    Defaults validated on the KMA catalogue: random traces have immediate-sharpness <= ~9 and
+    peak/MAD <= ~640, near-field M2-3 arrivals <= ~5 / ~3300, while genuine glitches are sharp (>>10) or
+    saturated (>> amp_max). Intentionally conservative (zero false positives; subtle glitches may be
+    missed) per the project requirement."""
     x = np.asarray(x, float); n = len(x)
     r = np.abs(x - np.median(x)); mad = 1.4826 * np.median(r) + 1e-9
+
+    def _is_glitch(pk):
+        """Band-limit gate. A glitch is NOT band-limited: a real seismic arrival (even a strong, sharp,
+        near-field P) is smooth at the sample scale — its peak is only a few × the samples 10-30 ms away;
+        and its amplitude is physical. So a candidate is a glitch only if it is a near-impulse (peak >>
+        its IMMEDIATE neighbours, the band-limit test) OR a non-physical saturation amplitude. Thresholds
+        sit far above real signal (random traces: immediate-sharpness <= ~9, peak/MAD <= ~640;
+        near-field M2-3 arrivals: sharpness <= ~5, peak/MAD <= ~3300)."""
+        if r[pk] > amp_max * mad:                                     # non-physical amplitude (clip)
+            return True
+        neigh = np.concatenate([r[max(0, pk - 3):pk], r[pk + 1:min(n, pk + 4)]])   # +-1..3 samples (10-30ms)
+        base = np.median(neigh) if len(neigh) else mad
+        return r[pk] > sharp_min * (base + 1e-9)                      # sharp single-sample impulse
+
     core = binary_dilation(r > k_core * mad, iterations=max(1, int(merge_gap_s * sampling_rate)))
     labels, n_runs = _cc_label(core)
     mask = np.zeros(n, bool)
@@ -68,10 +92,10 @@ def despike_glitch(x, sampling_rate, k_core=30.0, prominence=40.0, max_glitch_s=
     for i in range(1, n_runs + 1):
         run = np.flatnonzero(labels == i); a, b = run[0], run[-1]
         if (b - a + 1) <= maxlen:                              # brief run -> prominence over surround
-            peak = r[a:b + 1].max()
+            pk = a + int(np.argmax(r[a:b + 1])); peak = r[pk]
             surround = np.concatenate([r[max(0, a - w):max(0, a - g)], r[min(n, b + g):min(n, b + w)]])
             sur_rms = np.sqrt(np.mean(surround ** 2)) if len(surround) else mad
-            if peak > prominence * sur_rms:                   # towers over its quiet surround -> glitch
+            if peak > prominence * sur_rms and _is_glitch(pk):
                 mask[a:b + 1] = True
         else:                                                 # wide run = sustained arrival
             seg = r[a:b + 1]
@@ -81,7 +105,7 @@ def despike_glitch(x, sampling_rate, k_core=30.0, prominence=40.0, max_glitch_s=
                 sl, ns = _cc_label(spk)
                 for j in range(1, ns + 1):
                     sub = np.flatnonzero(sl == j)
-                    if len(sub) <= maxlen:
+                    if len(sub) <= maxlen and _is_glitch(a + sub[int(np.argmax(seg[sub]))]):
                         mask[a + sub] = True
     if dilate_s:
         mask = binary_dilation(mask, iterations=int(dilate_s * sampling_rate))

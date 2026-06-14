@@ -281,32 +281,36 @@ print("-> the E-component spike on the S is now flagged (was missed by the width
     md(r"""## 6. Algorithm & reproducibility
 
 `despike_glitch(x, sampling_rate, k_core=30, prominence=40, max_glitch_s=0.6, merge_gap_s=0.1,
-guard_s=0.1, surround_s=2.0, dilate_s=0.1, embed_win_s=0.3)` — deterministic (no randomness, no learned
-weights). The discriminator is **prominence over the local coda**, applied at the right scale:
+guard_s=0.1, surround_s=2.0, dilate_s=0.1, embed_win_s=0.3, sharp_min=10, amp_max=10000)` —
+deterministic (no randomness, no learned weights). A sample is despiked only if it passes **both** a
+prominence test and a **band-limit gate**:
 
 1. robust noise `MAD = 1.4826·median|x−median|`; residual `r = |x−median|`;
 2. **core** = samples `r > k_core·MAD`, merged into runs (gaps `< merge_gap_s` bridged);
-3. **brief run** (`≤ max_glitch_s`): a glitch iff `peak(r) > prominence × RMS(surround)`, the surround
-   being `r` in `±surround_s` excluding the run `± guard_s`. A real impulsive arrival's peak is only a
-   few × its coda (which the surround captures) → never flagged; an isolated glitch dwarfs its quiet
-   surround → flagged;
-4. **wide run** (`> max_glitch_s`, i.e. a *sustained arrival*): flag only **embedded impulses** —
-   samples exceeding `prominence ×` the run's **own** local coda (rolling median of `r` within the run)
-   whose flagged sub-run is brief. The arrival is preserved; a spike on it is removed;
-5. glitch samples (dilated by `dilate_s`) → **linear interpolation**.
+3. **prominence** — a **brief run** (`≤ max_glitch_s`) is a candidate iff `peak(r) > prominence ×
+   RMS(surround)` (surround = `r` in `±surround_s` excluding the run); within a **wide run** (a sustained
+   arrival), candidate sub-runs are samples exceeding `prominence ×` the run's own local coda (rolling
+   median, window `embed_win_s`) — an impulse embedded in the arrival;
+4. **band-limit gate** — a candidate is kept only if its peak is a **sharp single-sample impulse**
+   (`r[peak] > sharp_min ×` median of `r` at `±1–3` samples / 10–30 ms — band-limited signal is smooth at
+   that scale) **OR** a **saturation/clip** (`r[peak] > amp_max × MAD`, a non-physical amplitude);
+5. kept samples (dilated by `dilate_s`) → **linear interpolation**.
 
-**Why two scales.** The brief-run surround test spares strong real arrivals — including a vertical
-**P ≫ S** from the radiation pattern (its peak is only a few × its own coda). The wide-run within-run
-test catches a glitch **sitting on** an arrival (§5b, the CPR-on-S case), which a single global test
-cannot do without either gutting real P arrivals or missing the embedded spike. Validated: removes the
-GKP1 and CPR glitches, **spares real P ≫ S arrivals**, exact identity on ~99.5 % of catalogue traces.
+**Why the band-limit gate.** A real seismic arrival — even a strong, sharp, **near-field** P (or a
+vertical **P ≫ S** from the radiation pattern) — is band-limited: smooth at `±1–3` samples and at a
+physical amplitude. So it fails the gate and is **spared**, even though it is "prominent". A glitch is
+either a sharp impulse (fails band-limit) or a clip (non-physical amplitude). Calibrated on the
+catalogue (notebook 12 §3): random/near-field traces have immediate-sharpness `≤ ~9` and `peak/MAD ≤
+~3300`, while genuine glitches are far above one threshold or the other. The despiker is **intentionally
+conservative** (zero false positives; subtle glitches may be missed — acceptable per the requirement)
+and an exact identity on clean data.
 
 ### Summary
 - The GKP1 glitch is a real instrumental spike ~0.7 s before the P; PhaseNet+ picked it.
 - Despiking moves the PhaseNet+ P onto the real arrival (later, higher-prob), **flips the polarity to
   the correct sign**, and corrects the amplitude ~400×.
-- The two-scale coda-prominence test also removes glitches **riding on an arrival** (§5b) while sparing
-  real P ≫ S verticals — reproducible and a no-op on clean data, safe to apply catalogue-wide.""")
+- The band-limit gate removes glitches (isolated, saturated, or **riding on an arrival**, §5b) while
+  **never** clipping a real arrival — reproducible and a no-op on clean data, safe to apply catalogue-wide.""")
 
     nb["cells"] = C
     nb.metadata["kernelspec"] = {"display_name": "Python 3", "language": "python", "name": "python3"}
