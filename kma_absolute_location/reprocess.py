@@ -272,25 +272,46 @@ def focal_before_after(targets, after_df, batch_root=None, despike_root=None, ve
 
 
 # --------------------------------------------------------------------- per-event before/after figures
+def _station_picks(root, eid, station):
+    """The PhaseNet+ P/S pick (UTCDateTime) for a station, read from the authoritative
+    `picks/<eid>_picks.csv` — NOT the SAC headers. In the despike runs the SAC `a`/`t0` headers are
+    unreliable (despiking copies the original SAC, carrying its stale picks; the re-pick only *adds*
+    headers for phases it picks and never clears stale ones), so picks.csv is the source of truth —
+    and is exactly what HYPOINVERSE and SKHASH consume. Returns `(P_time|None, S_time|None,
+    P_prob|None, P_polarity|None)`."""
+    pf = os.path.join(root, "runs", eid, "picks", f"{eid}_picks.csv")
+    if not os.path.exists(pf):
+        return None, None, None, None
+    pk = pd.read_csv(pf)
+    g = pk[pk.Station.astype(str) == str(station)]
+    P = g[g.Phase == "P"]; S = g[g.Phase == "S"]
+    pP = UTCDateTime(str(P.iloc[0].Time)) if len(P) else None
+    pS = UTCDateTime(str(S.iloc[0].Time)) if len(S) else None
+    prob = float(P.iloc[0].Probability) if len(P) else None
+    pol = (float(P.iloc[0].Polarity) if (len(P) and pd.notna(P.iloc[0].Polarity)) else None)
+    return pP, pS, prob, pol
+
+
 def fig_picks(eid, station, batch_root=None, despike_root=None, comps=("Z", "N", "E"),
               pre_s=4.0, post_s=10.0, savepath=None):
     """Figure (1): PhaseNet+ picks + waveforms BEFORE vs AFTER despiking, for the glitch station.
 
-    Left column = raw (picks on the glitch); right column = despiked (picks on the real arrival). Rows
-    are the 3 components. Reads each side's SAC + header picks (`a`=P, `t0`=S) from its own batch root —
-    the despiked re-run rewrites the headers, so the right column shows the corrected picks (and any
-    recovered S). The glitch is the brief, extreme excursion that vanishes after despiking."""
+    Left column = raw (PhaseNet+ pick on the glitch); right column = despiked (pick on the real
+    arrival, with any recovered S). Rows are the 3 components. The **waveform** is read from each side's
+    SAC (raw vs despiked data); the **pick markers** come from each side's `picks.csv` — the authoritative
+    re-pick that HYPOINVERSE/SKHASH used — via `_station_picks` (the SAC `a`/`t0` headers are stale in the
+    despike runs and must NOT be used). Each panel annotates the P probability and first-motion polarity,
+    so the polarity flip and the prob change are visible."""
     import matplotlib.pyplot as plt
     import glob
     batch_root = batch_root or os.path.join(PROJECT_DIR, "runs", "kma_batch")
     despike_root = despike_root or os.path.join(batch_root, "despike")
     eid = str(eid)
-    _NULL = -12340.0
-    fig, axes = plt.subplots(len(comps), 2, figsize=(13, 2.1 * len(comps) + 0.6), dpi=120,
+    fig, axes = plt.subplots(len(comps), 2, figsize=(13, 2.1 * len(comps) + 0.8), dpi=120,
                              sharex="col", squeeze=False)
     for col, (root, tag) in enumerate([(batch_root, "BEFORE (raw)"), (despike_root, "AFTER (despiked)")]):
         wfdir = os.path.join(root, "runs", eid, "waveforms_100km", eid)
-        pP = pS = None
+        pP, pS, prob, pol = _station_picks(root, eid, station)
         for row, comp in enumerate(comps):
             ax = axes[row][col]
             fs = sorted(glob.glob(os.path.join(wfdir, f"{eid}.*.{station}.*{comp}.sac")))
@@ -298,25 +319,27 @@ def fig_picks(eid, station, batch_root=None, despike_root=None, comps=("Z", "N",
                 ax.text(0.5, 0.5, f"(no {comp})", ha="center", va="center", transform=ax.transAxes)
                 continue
             tr = read(fs[0])[0]
-            s = tr.stats.sac
-            ref = tr.stats.starttime - s.b
-            a, t0 = float(getattr(s, "a", _NULL - 1)), float(getattr(s, "t0", _NULL - 1))
-            pP = (ref + a) if a > _NULL else pP
-            pS = (ref + t0) if t0 > _NULL else pS
-            datum = pP or tr.stats.starttime
-            w = tr.copy().detrend("demean").slice(datum - pre_s, (pS or pP or tr.stats.starttime) + post_s)
+            datum = pP or pS or tr.stats.starttime
+            lo = (pP or pS or tr.stats.starttime) - pre_s
+            hi = (pS or pP or tr.stats.starttime) + post_s
+            w = tr.copy().detrend("demean").slice(lo, hi)
             t = w.times() + float(w.stats.starttime - datum)
             ax.plot(t, w.data.astype(float), "k", lw=0.5)
-            if pP:
+            if pP is not None:
                 ax.axvline(float(pP - datum), color="tab:red", lw=1.3, label="P")
-            if pS:
+            if pS is not None:
                 ax.axvline(float(pS - datum), color="tab:blue", lw=1.3, label="S")
             ax.set_ylabel(os.path.basename(fs[0]).split(".")[3]); ax.grid(alpha=0.3); ax.margins(x=0)
             if row == 0:
-                ax.set_title(tag, fontsize=10)
+                ann = f"P prob {prob:.2f}" if prob is not None else "no P"
+                if pol is not None:
+                    ann += f"  pol {pol:+.2f}"
+                ann += "  S ✓" if pS is not None else "  S —"
+                ax.set_title(f"{tag}\n{ann}", fontsize=9)
                 ax.legend(loc="upper right", fontsize=8)
-        axes[-1][col].set_xlabel("Time from P pick (s)")
-    fig.suptitle(f"{eid}  —  {station}   (P = red, S = blue; raw counts)", fontsize=11)
+        axes[-1][col].set_xlabel("Time from P pick (s)" if pP is not None else "Time from S pick (s)")
+    fig.suptitle(f"{eid}  —  {station}   (P = red, S = blue; picks from picks.csv; raw counts)",
+                 fontsize=11, y=1.0)
     fig.tight_layout()
     if savepath:
         fig.savefig(savepath, dpi=160, bbox_inches="tight")
