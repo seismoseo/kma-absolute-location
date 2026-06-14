@@ -164,6 +164,143 @@ Depth-95 half-widths: HYPOINVERSE `1.96·erz`; HypoSVI `1.96·√(cov_zz)` harve
 differently-scaled KDE half-width (≈1.64σ); KMA has no uncertainty. Sparse sections (< 15 events)
 are skipped and logged.
 
+## Area-of-interest tool (after Phase B)
+
+```python
+from kma_absolute_location.aoi import enlarge_aoi
+enlarge_aoi([lon0, lon1, lat0, lat1], methods=("KMA","HYPOINVERSE","HypoSVI"),
+            erh=True, erz=True, defaulted=DEFAULTED, title="…")
+```
+`enlarge_aoi` (in `kma_absolute_location/aoi.py`) zooms into a lon/lat box and compares the three
+locators: a PyGMT map of the epicentres per method with the **95% horizontal error (ERH)** drawn as
+an oriented ellipse (`err_style="ellipse"`, default) or an axis-aligned **error-bar cross**
+(`err_style="bar"`, cleaner for crowded epicentres — bars are faint, markers on top), plus optional
+matplotlib depth cross-sections (lon–depth, lat–depth) with **95% depth error bars (ERZ)** and an
+optional `depth_ylim=(min,max)` to focus the depth axis (so large error bars on a few poorly-resolved
+events don't mask the well-resolved depth detail). `methods`/`erh`/`erz`/`err_style`/`depth_ylim`
+are the knobs; it returns `dict(n, events, stats, map_fig, sec_fig)`. Per-event covariance is read on the fly from the
+in-box events' `.prt` / `.svicov.csv` sidecars (no global cache needed); box membership is by the
+HYPOINVERSE epicentre. `./area_of_interest.sh` builds the showcase notebook
+`07_area_of_interest.ipynb`.
+
+## HDBSCAN clustering (after Phase B)
+
+```python
+from kma_absolute_location.clustering import to_utm, get_xyz, run_hdbscan, cluster_table
+df, tr = to_utm(loc)                          # svi_lon/lat/dep -> UTM metres (EPSG:32652) + depth_m
+labels = run_hdbscan(get_xyz(df), min_cluster_size=3, min_samples=3)   # sklearn HDBSCAN, pure EOM
+tbl = cluster_table(df, labels)               # per-cluster summary + PCA strike/dip/length/width
+```
+`clustering.py` ports the user's Ridgecrest method (`12.Ridgecrest/scripts/06_clustering.py`):
+`sklearn.cluster.HDBSCAN` on 3-D UTM metres (easting, northing, depth×1000), `metric="euclidean"`,
+no standardisation/time; noise = −1. A **membership-probability floor** (`min_prob`,
+`HDBSCAN.probabilities_`) trims weak fringe members — a lone far point HDBSCAN leaves attached to a
+cluster (it never splits a singleton into its own cluster) is moved to noise. `./cluster_seismicity.sh`
+builds `08_hdbscan_clusters.ipynb` — cluster map (colour by cluster / by size), depth view, summary CSV
+(`runs/kma_batch/cluster_summary.csv`: size, centroid, depth/mag range, time span), an ε-sensitivity
+diagnostic, a **Gwangyang verification** (the 6-event 2021 sequence forms one clean cluster; PASS),
+and a **deep-dive of a chosen cluster** (magnified map + 95% errors via `enlarge_aoi`, HYPOINVERSE-vs-
+HypoSVI depth comparison, and temporal evolution — time–magnitude, cumulative count, hour-of-day KST).
+Defaults `min_cluster_size=3, min_samples=3, EPSILON_KM=0` (pure EOM — finest granularity for
+small/less-studied clusters), `MIN_PROB=0.10`; raise `EPSILON_KM` (~1 km) to consolidate large
+well-studied sequences (Gyeongju/Pohang) if needed. **PCA fault geometry** (`get_fault_geometry`) is
+deferred — meaningful only after a relative/HypoDD relocation, not on these absolute hypocentres.
+
+## Record section (after Phase B)
+
+```python
+from kma_absolute_location.recordsection import plot_record_section
+plot_record_section("20231207213118")          # any located event_id (UTC)
+```
+`plot_record_section` (in `kma_absolute_location/recordsection.py`) draws a **hypocentral-distance-
+sorted** vertical-component record section for one event and overlays the **existing** P (red) / S
+(blue) picks read from the SAC headers (`a` / `t0`, written by PhaseNet+) — it **loads existing files
+only** (no re-picking) from `runs/kma_batch/runs/<eid>/waveforms_100km/`. `which` (`"svi"`/`"hinv"`/
+`"kma"`) selects the locator whose **full hypocentre** is used — origin time, epicentre AND depth —
+so each gives an internally consistent section: distances are to that solution's epicentre and the
+time axis + picks are relative to that solution's **origin time** (read from its `.sum`; KMA uses the
+catalog origin = the UTC `event_id`). It draws predicted P/S moveout
+lines whose velocities default to the **depth-averaged kim1983 layered model integrated to the focal
+depth** (read from the per-event `.crh`) — the same scheme as PocketQuake's `viz.plot_record_section`,
+so the lines match the model that produced the locations (override with `vp`/`vs`). Other options:
+`bandpass=(fmin,fmax)`, `max_dist_km`, `max_stations`, `pre_s`/`post_s`, `ax=` (embed). A standalone
+version of PocketQuake's `pipeline/viz.plot_record_section`.
+`./record_section.sh` builds the example notebook `09_record_section.ipynb` (shown on a shallow
+mining-induced event). It is a fast visual QC of the picks behind every relocation.
+
+## Focal mechanisms (after Phase B)
+
+```bash
+./focal_mechanisms.sh          # build + execute 10_focal_mechanisms.ipynb (needs SKHASH_DIR)
+# or, programmatically:
+from kma_absolute_location.focal_mechanism import run_focal_mechanisms, select_mechanisms
+mech = run_focal_mechanisms(which="svi", dang=2)          # cached to focal_mechanisms.csv
+sel  = select_mechanisms(mech)                            # A/B OR superb-azimuth, drops ambiguous
+```
+
+PhaseNet+ writes a first-motion **`Polarity`** (and `Amplitude`) for every P pick. `focal_mechanism.py`
+aggregates **all located events into one SKHASH run**: it builds SKHASH's inputs (catalog from the
+HypoSVI hypocentres, P-polarity file with a pick-probability gate, **SNR-gated** S/P-ratio file,
+station list from the SAC headers, kim1983 velocity model), writes the control file (exposing
+**`dang`** = grid spacing, default **2°**), runs SKHASH — which ray-traces takeoff angles from the
+model + depth and computes azimuths from station geometry — and writes one tidy
+`runs/kma_batch/focal_mechanisms.csv` (the preferred mechanism per event, with `n_solutions`).
+
+**The takeoff-gap trap, and the re-grade.** SKHASH's A/B/C/D grade hard-gates `takeoff_gap > 60°` to
+**D** — a purely geometric penalty. Shallow events have all rays leaving at grazing (~90°) takeoff
+angles → large takeoff gap → D *even with perfect azimuthal coverage*. But **D also contains genuinely
+poorly-fit mechanisms**, so a naive "rescue by azimuthal coverage" wrongly admits bad ones (e.g. a very
+shallow event whose grazing rays sample only the focal-sphere equator has a high `polarity_misfit` —
+the mechanism is intrinsically ill-constrained). So `max_pgap` is kept at its 90° ceiling (candidates
+are still **inverted**, not skipped), and `select_mechanisms` **re-grades**: keep **SKHASH A/B**, plus
+events meeting SKHASH's own **B-grade fit criteria** — `prob_mech ≥ 60 %`, fault-plane uncertainty
+`≤ 35°`, **`polarity_misfit ≤ 20 %`** (the `mfrac` fit term), `sta_distribution_ratio ≥ 40 %` — with
+`azimuthal_gap ≤ 90°` and `num_p_pol ≥ 8`, **relaxing only `takeoff_gap`** (and dropping multi-solution
+events). This recovers well-fit geometry-limited events while rejecting poorly-fit ones.
+`build_focalmech_nb.py` (notebook `10_focal_mechanisms.ipynb`) shows the quality breakdown, the re-grade
+(a `polarity_misfit` histogram separating kept vs rejected D), a beachball map (PyGMT `meca`, coloured by
+depth and by faulting style), and example beachballs with per-station first motions. SKHASH is an
+external tool (`SKHASH_DIR`, from `code.usgs.gov/esc/SKHASH.git`).
+
+## Deglitching (after Phase B)
+
+PhaseNet+ can trigger on an instrumental **glitch** — a brief, extreme transient — instead of the real
+arrival. The motivating case (event 20120810122513, station GKP1) is a ~0.4 s, 12-million-count spike
+~0.7 s *before* the real P: PhaseNet+ picked the spike, giving a false early heavily-weighted nearest-
+station pick that biased the depth and flipped the first-motion polarity. Three notebooks handle this
+end to end, all reproducible:
+
+```bash
+./despike_test.sh         # 11 — document the despiker on the GKP1 glitch (before/after picks + prob traces)
+./deglitch_catalog.sh     # 12 — scan EVERY located event; isolate the pick-on-glitch subset
+./deglitch_reprocess.sh   # 13 — re-pick/re-locate/re-FM that subset, before vs after (needs SKHASH_DIR)
+```
+
+**Despiker** (`kma_absolute_location.despike`, `despike_glitch`/`despike_trace`). There is no canonical
+seismogram despiker; the baseline is the Hampel filter, but as a general outlier replacer it also clips
+real-arrival peaks. The physical discriminator is the **coda**: a glitch's peak towers far above its
+surrounding signal (it has essentially no coda), a real arrival's peak is only a few × its coda. So
+`despike_glitch` flags a **brief** run of extreme samples as a glitch **only** when its peak exceeds
+`prominence` × the RMS of the immediately surrounding coda, then linearly interpolates it. Consequences,
+all verified on the catalogue: removes the GKP1 glitch, **spares** real strong arrivals, and is an
+**exact identity** on spikeless data (~99.5 % of traces untouched) — deterministic, parameter-transparent.
+
+**Scope (efficient + rigorous).** `glitch_prominence` is a high-precision detector (zero false positives
+by construction — every flagged trace is orders of magnitude above its own coda). Notebook 12 scans all
+~11k located events: ~500 traces carry a glitch, but only the **30 events whose P/S pick actually sits on
+a glitch** (`glitch_reprocess_targets.csv`) can have a corrupted location — every other event is provably
+unaffected (despiking is identity there). Re-processing is confined to those 30.
+
+**Re-processing** (`kma_absolute_location.reprocess`). For each target: despike the gathered SAC into a
+parallel `runs/kma_batch/despike/` root (only the glitch station changes), **re-pick** (PhaseNet+),
+**re-locate** (HYPOINVERSE + HypoSVI, reusing the exact per-event pipeline), and **re-focal-mechanism**
+(SKHASH) — every quantity **before** (raw) and **after** (despiked) with identical settings. Notebook 13
+draws, per event, the three before/after figures: **(1)** picks + waveforms, **(2)** HINV/HypoSVI
+epicentre + depth, **(3)** SKHASH beachball. The headline GKP1 case: P moves +0.8 s onto the real
+arrival, prob 0.87→0.98, polarity **flips +0.89→−0.83 (up→down)**, and a masked S is recovered — directly
+correcting both the location and the mechanism. Heavy compute is cached under `runs/kma_batch/despike/`
+(`relocations.csv`, `mech_before.csv`, `mech_after.csv`); `--force` recomputes.
+
 ## Files
 
 - `kma_absolute_location/locate_compare.py` / `locate_compare.sh` — Phase A driver + wrapper.
@@ -172,6 +309,13 @@ are skipped and logged.
 - `kma_absolute_location/catalog_batch.py` / `locate_catalog.sh` — Phase B per-event batch driver + wrapper.
 - `kma_absolute_location/build_summary_nb.py` / `summarize_catalog.sh` — summary-notebook builder + wrapper.
 - `kma_absolute_location/build_depth_sections_nb.py` / `depth_structure.sh` — depth-structure builder + wrapper.
+- `kma_absolute_location/aoi.py` (`enlarge_aoi`) / `build_aoi_nb.py` / `area_of_interest.sh` — area-of-interest tool + showcase.
+- `kma_absolute_location/clustering.py` / `build_clusters_nb.py` / `cluster_seismicity.sh` — HDBSCAN clustering (Ridgecrest method) + Gwangyang check.
+- `kma_absolute_location/recordsection.py` (`plot_record_section`) / `build_recordsection_nb.py` / `record_section.sh` — record section + example.
+- `kma_absolute_location/focal_mechanism.py` (`run_focal_mechanisms`/`select_mechanisms`/`plot_event_beachball`) / `build_focalmech_nb.py` / `focal_mechanisms.sh` — SKHASH focal mechanisms + beachball map.
+- `kma_absolute_location/despike.py` (`despike_glitch`/`despike_trace`/`glitch_prominence`) / `build_despike_test_nb.py` / `despike_test.sh` — coda-prominence despiker + GKP1 documentation notebook.
+- `kma_absolute_location/build_deglitch_nb.py` / `deglitch_catalog.sh` — catalogue-wide glitch scan + `pick_on_glitch` scoping.
+- `kma_absolute_location/reprocess.py` (`relocate_targets`/`focal_before_after`/`fig_picks`/`fig_locations`/`fig_mechanisms`) / `build_deglitch_reprocess_nb.py` / `deglitch_reprocess.sh` / `run_reprocess.py` — despike→re-pick→re-locate→re-FM of the glitch-affected events, before vs after.
 - `$POCKETQUAKE_DIR/external/korea-cluster-relocation/pipeline/core/hyposvi_backend.py` —
   `make_locator` / `locate_batch` (load EikoNet once, per-event SVGD box) + posterior-covariance
   export. (Lives upstream in korea-cluster-relocation; committed there, not in this project.)

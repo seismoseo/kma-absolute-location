@@ -18,12 +18,20 @@ picking, HYPOINVERSE, HypoSVI). It does not vendor them — set `POCKETQUAKE_DIR
 | **B — full catalogue** | `./locate_catalog.sh CATALOG --start 2010-01-01 --end 2024-12-31` | every event: per-event STP→pick→locate; one row per event in `runs/kma_batch/results.csv` |
 | **Summary** (after B) | `./summarize_catalog.sh` | builds `notebooks/05_kma_catalog_summary.ipynb` — 5 figures (depth maps for all / well-determined events, depth histograms, yearly counts, exact-size oriented 95% error ellipses) from the results + on-disk covariance |
 | **Depth structure** (after B) | `./depth_structure.sh` | builds `notebooks/06_depth_structure.ipynb` — depth-binned event maps (6 bins × KMA/HINV/SVI) and ±0.25° depth cross-sections along 0.5° lat/lon lines with 95% depth error bars |
+| **Area of interest** (after B) | `./area_of_interest.sh` | builds `notebooks/07_area_of_interest.ipynb` — showcase of `enlarge_aoi`: zoom into any lon/lat box and compare KMA/HINV/SVI with 95% horizontal ellipses (ERH) + depth sections with 95% depth bars (ERZ) |
+| **HDBSCAN clusters** (after B) | `./cluster_seismicity.sh` | builds `notebooks/08_hdbscan_clusters.ipynb` — HDBSCAN on the HypoSVI catalogue (3-D UTM, sklearn, pure EOM, weak-member trim); cluster map + depth view + summary CSV; verifies the Gwangyang cluster (6) |
+| **Record section** (after B) | `./record_section.sh` | builds `notebooks/09_record_section.ipynb` — `plot_record_section(event_id)`: hypocentral-distance-sorted waveform record section with the existing P/S picks (loads existing files; no re-picking), shown for a shallow mining event |
+| **Focal mechanisms** (after B) | `./focal_mechanisms.sh` | builds `notebooks/10_focal_mechanisms.ipynb` — SKHASH double-couple inversion from the PhaseNet+ first-motion polarities (+ SNR-gated S/P ratios) over all located events; selects A/B **plus a takeoff-gap-agnostic re-grade** (SKHASH's B-grade fit criteria incl. polarity misfit) and maps them as beachballs; caches `runs/kma_batch/focal_mechanisms.csv` |
+| **Despiking test** (after B) | `./despike_test.sh` | builds `notebooks/11_despike_test.ipynb` — documents the coda-prominence despiker (`kma_absolute_location.despike`) on the GKP1 glitch (event 20120810122513): waveform + PhaseNet+ probability traces / picks before vs after, identity on clean data, generality across real arrivals |
+| **Deglitch scan** (after B) | `./deglitch_catalog.sh` | builds `notebooks/12_deglitch_catalog.ipynb` — scans **every** located event for instrumental glitches (high-precision detector), validates precision, and isolates the **30 events whose pick sits on a glitch** → `runs/kma_batch/glitch_reprocess_targets.csv`; caches `glitch_scan.csv` |
+| **Deglitch re-process** (after deglitch scan) | `./deglitch_reprocess.sh` `[--force]` | builds `notebooks/13_deglitch_reprocess.ipynb` — for those 30 events: despike → re-pick (PhaseNet+) → re-locate (HYPOINVERSE + HypoSVI) → re-focal-mechanism (SKHASH), all **before vs after**, with the 3 before/after figures per event; caches `runs/kma_batch/despike/{relocations,mech_before,mech_after}.csv` (needs `SKHASH_DIR`) |
 
 ## Setup
 
 1. A working **PocketQuake** checkout (with its `korea-cluster-relocation` submodule and the `pq-gpu`
    conda env). Its `.env` must hold `STP_USER`/`STP_PASS`/`STP_PERL_SCRIPT`, `EQNET_DIR`,
-   `EIKONET_DIR`, `HYPOSVI_DIR`, and `POCKETQUAKE_PYTHON`.
+   `EIKONET_DIR`, `HYPOSVI_DIR`, and `POCKETQUAKE_PYTHON` (and `SKHASH_DIR` for `focal_mechanisms.sh`
+   — clone SKHASH from `code.usgs.gov/esc/SKHASH.git`).
 2. In this project: `cp .env.example .env` and set `POCKETQUAKE_DIR` to that checkout. (Credentials
    and tool paths are read from PocketQuake's own `.env` — not duplicated here.)
 3. `hyp1.40` on PATH; bundled EikoNet weights for the velocity model
@@ -58,6 +66,14 @@ cp .env.example .env          # set POCKETQUAKE_DIR
   1-σ → ×2.448 for the 95% joint ellipse), HypoSVI from its SVGD posterior covariance. Both drawn as
   oriented ellipses in every plane.
 - HypoSVI runs on GPU (`pq-gpu`, cu128/Blackwell sm_120); it is stochastic (~100–200 m run-to-run).
+- **Focal mechanisms**: SKHASH ray-traces takeoff angles from the kim1983 model + HypoSVI depth and
+  inverts the PhaseNet+ polarities. SKHASH **hard-grades `takeoff_gap > 60°` to D**, which penalises
+  shallow events even with perfect azimuthal coverage — but D also covers genuinely poorly-fit
+  mechanisms. So the selection **re-grades**: keep **A/B**, plus events meeting SKHASH's own B-grade
+  *fit* criteria (`prob_mech`, plane uncertainty, **`polarity_misfit`**, station distribution) +
+  azimuthal coverage + polarity count, relaxing **only** the `takeoff_gap` gate. This recovers
+  geometry-limited (e.g. shallow) events while rejecting poorly-fit ones; `max_pgap` stays at its 90°
+  ceiling so candidates are still inverted. Grid spacing `dang=2°`; S/P ratios fed only above the SNR gate.
 
 See [docs/absolute_relocation.md](docs/absolute_relocation.md) for the full procedure.
 
@@ -70,8 +86,11 @@ kma_absolute_location/
   build_loc_compare_nb.py# 3-way (HYPOINVERSE/HypoSVI/KMA) comparison-notebook builder
   locate_compare.py      # Phase A driver (A1 download → A2 HYPOINVERSE → A3 HypoSVI → A4 notebook)
   catalog_batch.py       # Phase B per-event batch driver (KST-aware, resumable)
+  focal_mechanism.py     # SKHASH focal-mechanism driver (run_focal_mechanisms / select_mechanisms / beachball)
+  (build_*_nb.py)        # reproducible-notebook builders (summary, depth, AOI, clusters, record section, focal mech)
 locate_compare.sh        # Phase A wrapper (preflight + PocketQuake .env)
 locate_catalog.sh        # Phase B wrapper (foreground)
+focal_mechanisms.sh      # Focal-mechanism wrapper (SKHASH preflight + headless notebook)
 notebooks/               # generated comparison notebooks
 runs/                    # per-event outputs + results.csv (gitignored)
 docs/absolute_relocation.md
