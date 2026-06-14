@@ -99,6 +99,12 @@ def despike_event(eid, batch_root, despike_root, **despike_kw):
         st = read(os.path.join(src_wf, f))
         tr = st[0]
         tr_d = despike_trace(tr, method="glitch", **despike_kw)
+        # Clear the ORIGINAL pick headers (a=P, t0=S) carried over from the source SAC, so the despiked
+        # file starts with NO picks; the re-pick stage then writes ONLY the new picks. Without this the
+        # SAC a/t0 headers stay stale (the original pick on the glitch) and disagree with picks.csv.
+        if hasattr(tr_d.stats, "sac"):
+            for _h in ("a", "t0", "ka", "kt0"):
+                tr_d.stats.sac.pop(_h, None)
         tr_d.write(os.path.join(dst_wf, f), format="SAC")
         parts = f.split(".")                          # <eid>.<NET>.<STA>.<CHAN>.sac
         rec.append(dict(file=f, station=parts[2] if len(parts) > 2 else f,

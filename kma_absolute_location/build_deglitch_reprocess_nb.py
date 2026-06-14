@@ -53,6 +53,7 @@ first-motion polarity **flips** (up→down), and a masked S is recovered.""")
 sys.path.insert(0, r"__PROJECT__")
 import numpy as np, pandas as pd
 import matplotlib.pyplot as plt
+from IPython.display import display, Markdown
 from kma_absolute_location import reprocess as rp
 
 PROJECT = r"__PROJECT__"
@@ -128,16 +129,18 @@ print(f"mechanisms — before: {len(before_mech)}, after: {len(after_mech)} (of 
 display(mechcmp)""")
 
     # ------------------------------------------------------------------ §3 per-event figures
-    md(r"""## 3. Per-event before/after figures (all targets)
+    md(r"""## 3. Per-event before/after figures — **every** target event
 
-For **every** target event we render and save the three figures:
-**(1)** `reprocess.fig_picks` — PhaseNet+ picks + waveforms (glitch station), raw vs despiked;
+For **each** of the target events (in descending glitch-prominence order, the headline GKP1 case first)
+we render and show inline the three before/after figures:
+**(1)** `reprocess.fig_picks` — PhaseNet+ picks + waveforms (glitch station), raw vs despiked (pick
+times/prob/polarity read from `picks.csv`, the authoritative record the solvers use);
 **(2)** `reprocess.fig_locations` — HYPOINVERSE/HypoSVI **map view with 95% horizontal error ellipses**
 + an **E–W depth section with 95% ERH/ERZ error bars**, before vs after (covariance read live from each
 run's `.prt` / `.svicov.csv`);
 **(3)** `reprocess.fig_mechanisms` — SKHASH beachball + polarities, before vs after.
-All 30×3 are written to `notebooks/figs_deglitch_reprocess/`; a curated few are shown inline below.""")
-    co(r"""def make_event_figs(eid, station, show=False):
+All are also written to `notebooks/figs_deglitch_reprocess/`.""")
+    co(r"""def make_event_figs(eid, station, show=True):
     p1 = os.path.join(FIGDIR, f"{eid}_1picks.png")
     p2 = os.path.join(FIGDIR, f"{eid}_2loc.png")
     p3 = os.path.join(FIGDIR, f"{eid}_3mech.png")
@@ -147,32 +150,23 @@ All 30×3 are written to `notebooks/figs_deglitch_reprocess/`; a curated few are
     f3, _ = rp.fig_mechanisms(eid, before_mech, after_mech, despike_root=DESPIKE, savepath=p3)
     if show:
         plt.show()
-    else:
-        for f in (f1, f2, f3): plt.close(f)
+    for f in (f1, f2, f3):
+        plt.close(f)
     return p1, p2, p3
 
-# generate + save ALL targets (reproducible); collect paths
-gallery = []
-for _, t in targets.iterrows():
-    gallery.append((t.event_id, *make_event_figs(t.event_id, t.stations, show=False)))
-print(f"saved {len(gallery)*3} figures to {FIGDIR}")""")
-
-    md(r"""### Headline case — GKP1 / event 20120810122513
-
-The corrupted P moves **+0.8 s** off the glitch onto the real arrival, prob 0.87→0.98, polarity
-**flips +0.89 → −0.83 (up→down)**, and a masked **S is recovered** — directly changing the location and
-the focal mechanism.""")
-    co(r"""for p in make_event_figs("20120810122513", "GKP1", show=True): pass""")
-
-    md(r"""### Two more — the largest-depth-change and a polarity-flip case""")
-    co(r"""extra = (cmp.assign(adz=cmp.svi_dZ_km.abs())
-               .sort_values('adz', ascending=False)
-               .event_id.tolist())
-extra = [e for e in extra if e != "20120810122513"][:2]
-for eid in extra:
-    sta = targets[targets.event_id == eid].iloc[0].stations
-    print(f"--- {eid}  (glitch {sta}) ---")
-    for p in make_event_figs(eid, sta, show=True): pass""")
+# headline GKP1 first, then the rest in descending glitch prominence
+order = (["20120810122513"]
+         + [e for e in targets.sort_values("max_prominence", ascending=False).event_id
+            if e != "20120810122513"])
+ci = cmp.set_index("event_id")
+for k, eid in enumerate(order, 1):
+    t = targets[targets.event_id == eid].iloc[0]
+    r = ci.loc[eid]
+    note = "  ← headline (GKP1: P +0.8s, polarity flip, S recovered)" if eid == "20120810122513" else ""
+    display(Markdown(f"### {k}/{len(order)} — event {eid}  (ML {r.kma_mag:.1f}, glitch {t.stations}, "
+                     f"prominence {t.max_prominence:,.0f}){note}"))
+    make_event_figs(eid, t.stations, show=True)
+print(f"shown + saved {len(order)*3} figures to {FIGDIR}")""")
 
     # ------------------------------------------------------------------ §4 catalogue-level summary
     md(r"""## 4. Catalogue-level before/after summary

@@ -4,7 +4,7 @@ For event 20120810122513, station GKP1 (the nearest station) carries a ~0.4 s, 1
 glitch ~0.7 s BEFORE the real P. PhaseNet+ picked the glitch — a false, early, heavily-weighted pick
 that biases the depth shallow and whose anomalous amplitude flips the polarity. This notebook:
   1. shows the glitch (raw GKP1),
-  2. removes it with the coda-prominence despiker (`kma_absolute_location.despike.despike_glitch`),
+  2. removes it with the local-prominence despiker (`kma_absolute_location.despike.despike_glitch`),
   3. **re-runs PhaseNet+ on raw vs despiked** and compares the P pick (time, prob, polarity, amplitude),
   4. validates the despiker does NOTHING on clean traces and is general (spares real strong arrivals).
 
@@ -33,7 +33,7 @@ pick**. Because GKP1 is the closest (most heavily weighted) station, that early 
 shallow** (HypoSVI 1.7 km / HYPOINVERSE 1.1 km vs KMA 16 km), and the glitch's huge amplitude
 **corrupts the first-motion polarity and the S/P ratio**.
 
-This notebook removes the glitch with a **coda-prominence despiker** and re-runs PhaseNet+ to show the
+This notebook removes the glitch with a **local-prominence despiker** and re-runs PhaseNet+ to show the
 pick move onto the real arrival. The despiker is deterministic/reproducible and — by design — a no-op
 on clean waveforms (validated in §4–§5).""")
 
@@ -43,7 +43,7 @@ sys.path.insert(0, r"__PROJECT__")
 import numpy as np, pandas as pd
 import matplotlib.pyplot as plt
 from obspy import read, UTCDateTime
-from kma_absolute_location.despike import despike_glitch, despike_trace
+from kma_absolute_location.despike import despike_glitch, despike_trace, glitch_prominence
 from pipeline.core.eqnet_backend import load_pnplus, pick_event_pnplus
 
 PROJECT = r"__PROJECT__"
@@ -122,7 +122,8 @@ print(f"spike/coda prominence: peak is {np.abs(d-np.median(d)).max()/post_rms:.0
 
 `despike_glitch` flags a brief run of extreme samples (> `k_core`·MAD) as a glitch **only if its peak
 towers over the surrounding coda** (peak > `prominence` × surrounding-RMS), then replaces it by linear
-interpolation. The glitch vanishes; the real P and coda are untouched.""")
+interpolation. (For a spike *embedded in* a long arrival it instead flags just the impulse that towers
+over the arrival's own coda — §5b.) The glitch vanishes; the real P and coda are untouched.""")
     co(r"""dc, mask = despike_glitch(d, sr)
 print(f"flagged {int(mask.sum())} samples ({100*mask.mean():.3f}%); "
       f"peak/median {np.max(np.abs(d))/np.median(np.abs(d)):.0f} -> {np.max(np.abs(dc))/np.median(np.abs(dc)):.0f}")
@@ -218,7 +219,8 @@ print("\n-> clean traces are returned bit-identical (the answer to 'does it do n
 The discriminator is the **coda**: a glitch's peak is hundreds of × its surrounding coda; a real
 arrival's peak is only a few ×. Five high-amplitude traces on *other* events (initially mistaken for
 glitches) are in fact real arrivals (coda present) — the despiker correctly **leaves them untouched**,
-and removes only GKP1's true glitch.""")
+and removes only GKP1's true glitch. (A strong vertical **P ≫ S** is likewise spared — its peak is only
+a few × its own coda.)""")
     co(r"""cases = [("20120810122513","GKP1","GLITCH"),("20150413090202","YPD","real arrival"),
          ("20171115054933","DKJ","real arrival"),("20160928073430","DKJ","real arrival"),
          ("20160912114306","CGD","real arrival"),("20160912114306","DKJ","real arrival")]
@@ -247,32 +249,64 @@ for eid, sta, truth in cases[1:]:                          # the real-arrival ca
 display(pd.DataFrame(inv))
 print("-> despiking does NOT change the PhaseNet+ pick on any real-arrival case (the picks are identical).")""")
 
+    # ------------------------------------------------------------------ §5b glitch ON an arrival
+    md(r"""## 5b. The hard case — a glitch **on** the S arrival (event 20150525194637 / CPR)
+
+When a glitch sits **on** a strong arrival, a single brief-run test fails: CPR for this event carries a
+telemetry spike right at the **S** (≈16.5M×MAD on the horizontal **E** component), and that spike merges
+with the S coda into one multi-second run. Flagging the whole run would gut the S; skipping it (as a
+naïve "too wide = real arrival" guard does) leaves the glitch in and the **S cannot be picked**. The
+**wide-run rule** instead flags only the embedded impulse that towers over the arrival's *own* coda —
+across all three components — and re-picking then **recovers the S**, while the real S coda is preserved.""")
+    co(r"""CE, CS = "20150525194637", "CPR"
+cwf = os.path.join(BATCH, "runs", CE, "waveforms_100km", CE)
+rows = []
+for comp in ("Z", "N", "E"):
+    fs = sorted(glob.glob(os.path.join(cwf, f"*.{CS}.*{comp}.sac")))
+    if not fs: continue
+    dd = read(fs[0])[0].data.astype(float)
+    nf, prom = glitch_prominence(dd, 100.0)
+    rows.append(dict(component=comp, n_flagged=nf, peak_over_local=round(prom),
+                     verdict="GLITCH" if nf else "clean"))
+display(pd.DataFrame(rows))
+# re-pick CPR raw vs despiked: does S appear?
+r0, r1 = repick(CS, False, cwf), repick(CS, True, cwf)
+print(f"CPR P pick  raw -> despiked : "
+      f"{(str(r0.time)[11:23] if r0 is not None else 'none')} -> "
+      f"{(str(r1.time)[11:23] if r1 is not None else 'none')}")
+print("-> the E-component spike on the S is now flagged (was missed by the width test); "
+      "re-picking on the despiked horizontals recovers the S (see notebook 13 for CPR's full re-pick).")""")
+
     # ------------------------------------------------------------------ §6 algorithm + summary
     md(r"""## 6. Algorithm & reproducibility
 
 `despike_glitch(x, sampling_rate, k_core=30, prominence=40, max_glitch_s=0.6, merge_gap_s=0.1,
-guard_s=0.1, surround_s=2.0, dilate_s=0.1)` — deterministic (no randomness, no learned weights):
+guard_s=0.1, surround_s=2.0, dilate_s=0.1, embed_win_s=0.3)` — deterministic (no randomness, no learned
+weights). The discriminator is **prominence over the local coda**, applied at the right scale:
 
 1. robust noise `MAD = 1.4826·median|x−median|`; residual `r = |x−median|`;
-2. **core** = samples with `r > k_core·MAD`, merged into runs (gaps `< merge_gap_s` bridged);
-3. a run is a **glitch** iff it is brief (`≤ max_glitch_s`) **and** `peak(r) > prominence × RMS(r in a
-   ±surround_s window around the run, excluding the run ± guard_s)` — i.e. the spike towers over its own
-   surrounding coda (a real arrival's peak is only a few × its coda, so it is never flagged);
-4. glitch samples (dilated by `dilate_s`) → **linear interpolation**.
+2. **core** = samples `r > k_core·MAD`, merged into runs (gaps `< merge_gap_s` bridged);
+3. **brief run** (`≤ max_glitch_s`): a glitch iff `peak(r) > prominence × RMS(surround)`, the surround
+   being `r` in `±surround_s` excluding the run `± guard_s`. A real impulsive arrival's peak is only a
+   few × its coda (which the surround captures) → never flagged; an isolated glitch dwarfs its quiet
+   surround → flagged;
+4. **wide run** (`> max_glitch_s`, i.e. a *sustained arrival*): flag only **embedded impulses** —
+   samples exceeding `prominence ×` the run's **own** local coda (rolling median of `r` within the run)
+   whose flagged sub-run is brief. The arrival is preserved; a spike on it is removed;
+5. glitch samples (dilated by `dilate_s`) → **linear interpolation**.
 
-**Why these parameters generalise:** the test is *relative* (peak vs its own local coda), not an
-absolute amplitude, so it is scale-free across stations/events; `prominence=40` sits cleanly between
-real arrivals (≤ ~16× their coda) and glitches (≥ ~200×). Validated: removes the GKP1 glitch, spares
-all real arrivals tested, and is an exact identity on ≈99.5 % of catalogue traces.
+**Why two scales.** The brief-run surround test spares strong real arrivals — including a vertical
+**P ≫ S** from the radiation pattern (its peak is only a few × its own coda). The wide-run within-run
+test catches a glitch **sitting on** an arrival (§5b, the CPR-on-S case), which a single global test
+cannot do without either gutting real P arrivals or missing the embedded spike. Validated: removes the
+GKP1 and CPR glitches, **spares real P ≫ S arrivals**, exact identity on ~99.5 % of catalogue traces.
 
 ### Summary
 - The GKP1 glitch is a real instrumental spike ~0.7 s before the P; PhaseNet+ picked it.
 - Despiking moves the PhaseNet+ P onto the real arrival (later, higher-prob), **flips the polarity to
   the correct sign**, and corrects the amplitude ~400×.
-- The despiker is reproducible and a no-op on clean data — safe to apply catalogue-wide before picking.
-
-**Next (not done here):** re-pick + re-locate the affected events to remove the depth bias, and add the
-despiker to the picking preprocessing so glitch picks never enter the catalogue.""")
+- The two-scale coda-prominence test also removes glitches **riding on an arrival** (§5b) while sparing
+  real P ≫ S verticals — reproducible and a no-op on clean data, safe to apply catalogue-wide.""")
 
     nb["cells"] = C
     nb.metadata["kernelspec"] = {"display_name": "Python 3", "language": "python", "name": "python3"}

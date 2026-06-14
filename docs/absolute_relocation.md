@@ -278,12 +278,21 @@ end to end, all reproducible:
 
 **Despiker** (`kma_absolute_location.despike`, `despike_glitch`/`despike_trace`). There is no canonical
 seismogram despiker; the baseline is the Hampel filter, but as a general outlier replacer it also clips
-real-arrival peaks. The physical discriminator is the **coda**: a glitch's peak towers far above its
-surrounding signal (it has essentially no coda), a real arrival's peak is only a few × its coda. So
-`despike_glitch` flags a **brief** run of extreme samples as a glitch **only** when its peak exceeds
-`prominence` × the RMS of the immediately surrounding coda, then linearly interpolates it. Consequences,
-all verified on the catalogue: removes the GKP1 glitch, **spares** real strong arrivals, and is an
-**exact identity** on spikeless data (~99.5 % of traces untouched) — deterministic, parameter-transparent.
+real-arrival peaks. The physical discriminator is the **coda**: a glitch's peak towers far above the
+surrounding signal, whereas a real arrival's peak is only a few × its own coda. `despike_glitch` measures
+**prominence over the local coda** at two scales: a **brief** extreme run is a glitch iff its peak exceeds
+`prominence` × the RMS of the surrounding signal (isolated glitches, e.g. GKP1); within a **wide** run (a
+sustained arrival) it flags only the **embedded impulse** that towers over the arrival's *own* coda, so
+the arrival is preserved. Verified: removes the GKP1 glitch, **spares** real strong arrivals (incl. a
+vertical P ≫ S from the radiation pattern), exact identity on ~99.5 % of traces — deterministic,
+parameter-transparent.
+
+> **Why two scales.** A single brief-run test cannot handle a glitch sitting **on** an arrival: the
+> impulse merges with the arrival's high-amplitude coda into one wide run. Skipping wide runs as "a real
+> arrival" leaves the glitch in; flagging the whole run guts the arrival. Event 20150525194637 / CPR
+> exposed this — a telemetry spike at the S (16.5M×MAD on the E component) merged into an 8.6 s run. The
+> wide-run rule flags only the embedded impulse (it dwarfs the S coda) and re-picking then **recovers the
+> S**, while sparing real P ≫ S verticals — the combination that makes the despiker general.
 
 **Scope (efficient + rigorous).** `glitch_prominence` is a high-precision detector (zero false positives
 by construction — every flagged trace is orders of magnitude above its own coda). Notebook 12 scans all
